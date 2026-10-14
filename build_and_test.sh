@@ -1,12 +1,10 @@
-#!/bin/bash
+#!/usr/bin/env bash
+set -euo pipefail
 
 echo "Building ChessTrainer Android App..."
 
 # Change to project directory
-cd /Users/admin/Downloads/VSCode/ChessTrainer
-
-# Make sure gradlew is executable
-chmod +x ./gradlew
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 
 echo "Running Gradle build check..."
 ./gradlew check
