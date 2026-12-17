@@ -676,6 +676,7 @@ fun GameScreen(
                         lastMove = lastMove,
                         draggedPiece = draggedPiece,
                         boardOrientation = settings.boardOrientation,
+                        pieceTheme = settings.pieceTheme,
                         onSquareClick = ::onSquareClick,
                         onDragStart = ::onDragStart,
                         onDragEnd = ::onDragEnd,
