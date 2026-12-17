@@ -6,9 +6,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.chesstrainer.engine.EngineInstaller
@@ -16,6 +18,9 @@ import com.chesstrainer.chess.Color as ChessColor
 import com.chesstrainer.utils.EngineType
 import com.chesstrainer.utils.PieceTheme
 import com.chesstrainer.utils.Settings
+import java.io.File
+import androidx.compose.ui.res.stringResource
+import com.chesstrainer.R
 import kotlinx.coroutines.launch
 
 @Composable
@@ -31,35 +36,82 @@ fun SettingsScreen(onNavigateBack: () -> Unit) {
     var leelaNodes by remember { mutableStateOf(settings.leelaNodes.toString()) }
     var leelaThreads by remember { mutableStateOf(settings.lc0Threads.toString()) }
     var leelaBackend by remember { mutableStateOf(settings.lc0Backend) }
+
+    var customWeightsPath by remember { mutableStateOf(settings.customLc0WeightsPath ?: "") }
     var stockfishDepth by remember { mutableStateOf(settings.stockfishDepth.toString()) }
     var leelaStatus by remember { mutableStateOf(installer.getStatus(EngineType.LEELA_CHESS_ZERO)) }
     var stockfishStatus by remember { mutableStateOf(installer.getStatus(EngineType.STOCKFISH)) }
     var installMessage by remember { mutableStateOf<String?>(null) }
     var installError by remember { mutableStateOf(false) }
     var isInstalling by remember { mutableStateOf(false) }
+    var backendValidationMessage by remember { mutableStateOf<String?>(null) }
+    var backendExpanded by remember { mutableStateOf(false) }
+    var ggufModelPath by remember { mutableStateOf(settings.ggufModelPath ?: "") }
+    var ggufStatus by remember { mutableStateOf(installer.getStatus(EngineType.GGUF)) }
+    val supportedBackends = settings.lc0BackendOptions
+    val defaultBackendChoices = listOf("cpu", "gpu", "opencl", "metal")
+    val backendChoices = remember(supportedBackends) {
+        (if (supportedBackends.isEmpty()) {
+            defaultBackendChoices
+        } else {
+            supportedBackends.toList()
+        }).distinct()
+    }
 
     LaunchedEffect(Unit) {
         leelaStatus = installer.getStatus(EngineType.LEELA_CHESS_ZERO)
         stockfishStatus = installer.getStatus(EngineType.STOCKFISH)
+        ggufStatus = installer.getStatus(EngineType.GGUF)
     }
 
     // Save settings when changed
     LaunchedEffect(
         selectedEngine,
         selectedBoardOrientation,
+<<<<<<< HEAD
         selectedPieceTheme,
         leelaNodes,
         leelaThreads,
         leelaBackend,
         stockfishDepth
     ) {
+=======
+        leelaNodes,
+        leelaThreads,
+        leelaBackend,
+        ggufModelPath,
+
+        customWeightsPath,
+        stockfishDepth,
+        supportedBackends
+    ) {
+        val trimmedBackend = leelaBackend.trim().ifEmpty { "cpu" }
+        val backendSupported = supportedBackends.isEmpty() ||
+            supportedBackends.any { it.equals(trimmedBackend, ignoreCase = true) }
+        val validatedBackend = if (backendSupported) trimmedBackend else "cpu"
+        backendValidationMessage = if (!backendSupported) {
+            "Backend not supported by this engine build. Falling back to CPU."
+        } else {
+            null
+        }
+        if (validatedBackend != leelaBackend) {
+            leelaBackend = validatedBackend
+        }
+>>>>>>> origin/master
         settings.engineType = selectedEngine
         settings.boardOrientation = selectedBoardOrientation
         settings.pieceTheme = selectedPieceTheme
         settings.leelaNodes = leelaNodes.toIntOrNull() ?: 1000
         settings.lc0Threads = leelaThreads.toIntOrNull() ?: 2
-        settings.lc0Backend = leelaBackend
+        settings.lc0Backend = validatedBackend
+        settings.ggufModelPath = ggufModelPath.ifBlank { null }
         settings.stockfishDepth = stockfishDepth.toIntOrNull() ?: 15
+    }
+    
+    // Save custom weights separately to handle potentially empty strings
+    LaunchedEffect(customWeightsPath) {
+        val path = customWeightsPath.trim()
+        settings.customLc0WeightsPath = if (path.isEmpty()) null else path
     }
 
     Column(
@@ -69,10 +121,10 @@ fun SettingsScreen(onNavigateBack: () -> Unit) {
     ) {
         // Header
         TopAppBar(
-            title = { Text("Settings") },
+            title = { Text(stringResource(R.string.settings_title)) },
             navigationIcon = {
                 IconButton(onClick = onNavigateBack) {
-                    Icon(Icons.Default.ArrowBack, contentDescription = "Back")
+                    Icon(Icons.Default.ArrowBack, contentDescription = stringResource(R.string.back))
                 }
             }
         )
@@ -90,12 +142,12 @@ fun SettingsScreen(onNavigateBack: () -> Unit) {
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(
-                        text = "Chess Engine",
+                        text = stringResource(R.string.chess_engine),
                         style = MaterialTheme.typography.h6
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        text = "Choose which chess engine to use for analysis and gameplay",
+                        text = stringResource(R.string.choose_engine_desc),
                         style = MaterialTheme.typography.body2,
                         color = MaterialTheme.colors.onSurface.copy(alpha = 0.7f)
                     )
@@ -104,17 +156,24 @@ fun SettingsScreen(onNavigateBack: () -> Unit) {
 
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         EngineOption(
-                            title = "LeelaChess0 (Neural Network)",
-                            description = "Uses deep learning for position evaluation. Best for strategic play.",
+                            title = stringResource(R.string.lc0_title),
+                            description = stringResource(R.string.lc0_desc),
                             selected = selectedEngine == EngineType.LEELA_CHESS_ZERO,
                             onSelect = { selectedEngine = EngineType.LEELA_CHESS_ZERO }
                         )
 
                         EngineOption(
-                            title = "Stockfish (Traditional Engine)",
-                            description = "Classical chess engine with brute-force search. Excellent tactical analysis.",
+                            title = stringResource(R.string.stockfish_title),
+                            description = stringResource(R.string.stockfish_desc),
                             selected = selectedEngine == EngineType.STOCKFISH,
                             onSelect = { selectedEngine = EngineType.STOCKFISH }
+                        )
+
+                        EngineOption(
+                            title = stringResource(R.string.gguf_title),
+                            description = stringResource(R.string.gguf_desc),
+                            selected = selectedEngine == EngineType.GGUF,
+                            onSelect = { selectedEngine = EngineType.GGUF }
                         )
                     }
                 }
@@ -127,7 +186,7 @@ fun SettingsScreen(onNavigateBack: () -> Unit) {
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(
-                        text = "Engine Parameters",
+                        text = stringResource(R.string.engine_parameters),
                         style = MaterialTheme.typography.h6
                     )
                     Spacer(modifier = Modifier.height(8.dp))
@@ -135,7 +194,7 @@ fun SettingsScreen(onNavigateBack: () -> Unit) {
                     when (selectedEngine) {
                         EngineType.LEELA_CHESS_ZERO -> {
                             Text(
-                                text = "LeelaChess0 analyzes positions by simulating thousands of games using neural networks.",
+                                text = stringResource(R.string.lc0_info),
                                 style = MaterialTheme.typography.body2,
                                 color = MaterialTheme.colors.onSurface.copy(alpha = 0.7f)
                             )
@@ -146,12 +205,12 @@ fun SettingsScreen(onNavigateBack: () -> Unit) {
                                 onValueChange = {
                                     leelaNodes = it.filter { char -> char.isDigit() }
                                 },
-                                label = { Text("Nodes per move") },
+                                label = { Text(stringResource(R.string.nodes_per_move)) },
                                 modifier = Modifier.fillMaxWidth(),
                                 singleLine = true
                             )
                             Text(
-                                text = "Higher values = stronger play but slower moves (100-10000)",
+                                text = stringResource(R.string.nodes_desc),
                                 style = MaterialTheme.typography.caption,
                                 color = MaterialTheme.colors.onSurface.copy(alpha = 0.6f)
                             )
@@ -161,25 +220,84 @@ fun SettingsScreen(onNavigateBack: () -> Unit) {
                                 onValueChange = {
                                     leelaThreads = it.filter { char -> char.isDigit() }
                                 },
-                                label = { Text("Threads") },
+                                label = { Text(stringResource(R.string.threads)) },
                                 modifier = Modifier.fillMaxWidth(),
                                 singleLine = true
                             )
                             Text(
-                                text = "Uses up to the available CPU cores.",
+                                text = stringResource(R.string.threads_desc),
                                 style = MaterialTheme.typography.caption,
                                 color = MaterialTheme.colors.onSurface.copy(alpha = 0.6f)
                             )
                             Spacer(modifier = Modifier.height(12.dp))
+                            Box(modifier = Modifier.fillMaxWidth()) {
+                                OutlinedTextField(
+                                    value = leelaBackend,
+                                    onValueChange = { leelaBackend = it },
+                                    label = { Text(stringResource(R.string.nn_backend)) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    singleLine = true,
+                                    trailingIcon = {
+                                        IconButton(onClick = { backendExpanded = !backendExpanded }) {
+                                            Icon(
+                                                imageVector = Icons.Default.ArrowDropDown,
+                                                contentDescription = stringResource(R.string.backend_options)
+                                            )
+                                        }
+                                    }
+                                )
+                                DropdownMenu(
+                                    expanded = backendExpanded,
+                                    onDismissRequest = { backendExpanded = false },
+                                    modifier = Modifier
+                                        .width((LocalConfiguration.current.screenWidthDp - 32).dp)
+                                ) {
+                                    backendChoices.forEach { backend ->
+                                        DropdownMenuItem(
+                                            onClick = {
+                                                leelaBackend = backend
+                                                backendExpanded = false
+                                            }
+                                        ) {
+                                            Text(backend)
+                                        }
+                                    }
+                                }
+                            }
+                            Text(
+                                text = stringResource(R.string.backend_desc),
+                                style = MaterialTheme.typography.caption,
+                                color = MaterialTheme.colors.onSurface.copy(alpha = 0.6f)
+                            )
+                            backendValidationMessage?.let { message ->
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = message,
+                                    style = MaterialTheme.typography.caption,
+                                    color = MaterialTheme.colors.error
+                                )
+                            }
+                            if (supportedBackends.isNotEmpty()) {
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = stringResource(R.string.supported_backends, supportedBackends.joinToString(", ")),
+                                    style = MaterialTheme.typography.caption,
+                                    color = MaterialTheme.colors.onSurface.copy(alpha = 0.6f)
+                                )
+                            }
+
+                            
+                            Spacer(modifier = Modifier.height(12.dp))
                             OutlinedTextField(
-                                value = leelaBackend,
-                                onValueChange = { leelaBackend = it },
-                                label = { Text("NN backend (e.g. cpu)") },
+                                value = customWeightsPath,
+                                onValueChange = { customWeightsPath = it },
+                                label = { Text(stringResource(R.string.custom_weights_path)) },
+                                placeholder = { Text(stringResource(R.string.weights_placeholder)) },
                                 modifier = Modifier.fillMaxWidth(),
                                 singleLine = true
                             )
                             Text(
-                                text = "Set to cpu unless you bundle a GPU backend.",
+                                text = stringResource(R.string.weights_desc),
                                 style = MaterialTheme.typography.caption,
                                 color = MaterialTheme.colors.onSurface.copy(alpha = 0.6f)
                             )
@@ -187,7 +305,7 @@ fun SettingsScreen(onNavigateBack: () -> Unit) {
 
                         EngineType.STOCKFISH -> {
                             Text(
-                                text = "Stockfish evaluates positions by searching millions of possible moves.",
+                                text = stringResource(R.string.stockfish_info),
                                 style = MaterialTheme.typography.body2,
                                 color = MaterialTheme.colors.onSurface.copy(alpha = 0.7f)
                             )
@@ -198,12 +316,34 @@ fun SettingsScreen(onNavigateBack: () -> Unit) {
                                 onValueChange = {
                                     stockfishDepth = it.filter { char -> char.isDigit() }
                                 },
-                                label = { Text("Search depth") },
+                                label = { Text(stringResource(R.string.search_depth)) },
                                 modifier = Modifier.fillMaxWidth(),
                                 singleLine = true
                             )
                             Text(
-                                text = "Higher values = stronger play but slower moves (10-25)",
+                                text = stringResource(R.string.depth_desc),
+                                style = MaterialTheme.typography.caption,
+                                color = MaterialTheme.colors.onSurface.copy(alpha = 0.6f)
+                            )
+                        }
+                        EngineType.GGUF -> {
+                            Text(
+                                text = stringResource(R.string.gguf_info),
+                                style = MaterialTheme.typography.body2,
+                                color = MaterialTheme.colors.onSurface.copy(alpha = 0.7f)
+                            )
+                            Spacer(modifier = Modifier.height(16.dp))
+
+                            OutlinedTextField(
+                                value = ggufModelPath,
+                                onValueChange = { ggufModelPath = it },
+                                label = { Text(stringResource(R.string.model_path)) },
+                                placeholder = { Text(stringResource(R.string.model_placeholder)) },
+                                modifier = Modifier.fillMaxWidth(),
+                                singleLine = true
+                            )
+                            Text(
+                                text = stringResource(R.string.model_desc),
                                 style = MaterialTheme.typography.caption,
                                 color = MaterialTheme.colors.onSurface.copy(alpha = 0.6f)
                             )
@@ -219,7 +359,7 @@ fun SettingsScreen(onNavigateBack: () -> Unit) {
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(
-                        text = "Engine Setup",
+                        text = stringResource(R.string.engine_setup),
                         style = MaterialTheme.typography.h6
                     )
                     Spacer(modifier = Modifier.height(8.dp))
@@ -304,6 +444,17 @@ fun SettingsScreen(onNavigateBack: () -> Unit) {
                             Text("Install Stockfish")
                         }
                     }
+                    Spacer(modifier = Modifier.height(12.dp))
+                    EngineStatusRow(
+                        title = "GGUF Model",
+                        status = ggufStatus.statusMessage,
+                        details = ggufStatus.enginePath
+                    )
+                    Text(
+                        text = "For GGUF, please manually provide the model path above.",
+                        style = MaterialTheme.typography.caption,
+                        color = MaterialTheme.colors.onSurface.copy(alpha = 0.6f)
+                    )
                     installMessage?.let { message ->
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
@@ -407,7 +558,9 @@ fun SettingsScreen(onNavigateBack: () -> Unit) {
                         boardOrientation = selectedBoardOrientation,
                         pieceTheme = selectedPieceTheme,
                         leelaNodes = leelaNodes.toIntOrNull() ?: 1000,
-                        stockfishDepth = stockfishDepth.toIntOrNull() ?: 15
+                        leelaBackend = leelaBackend,
+                        stockfishDepth = stockfishDepth.toIntOrNull() ?: 15,
+                        ggufModelPath = ggufModelPath
                     )
                 }
             }
@@ -530,18 +683,27 @@ private fun SettingsSummary(
     boardOrientation: ChessColor,
     pieceTheme: PieceTheme,
     leelaNodes: Int,
-    stockfishDepth: Int
+    leelaBackend: String,
+    stockfishDepth: Int,
+    ggufModelPath: String
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(
-            text = "Engine: ${if (engine == EngineType.LEELA_CHESS_ZERO) "LeelaChess0" else "Stockfish"}",
+            text = "Engine: ${
+                when (engine) {
+                    EngineType.LEELA_CHESS_ZERO -> "LeelaChess0"
+                    EngineType.STOCKFISH -> "Stockfish"
+                    EngineType.GGUF -> "GGUF"
+                }
+            }",
             style = MaterialTheme.typography.body2
         )
         Text(
-            text = if (engine == EngineType.LEELA_CHESS_ZERO)
-                "Nodes: $leelaNodes"
-            else
-                "Depth: $stockfishDepth",
+            text = when (engine) {
+                EngineType.LEELA_CHESS_ZERO -> "Nodes: $leelaNodes • Backend: ${leelaBackend.ifBlank { "cpu" }}"
+                EngineType.STOCKFISH -> "Depth: $stockfishDepth"
+                EngineType.GGUF -> "Model: ${File(ggufModelPath).name}"
+            },
             style = MaterialTheme.typography.body2
         )
         Text(

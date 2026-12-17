@@ -5,9 +5,13 @@ import com.chesstrainer.chess.GameState
 import com.chesstrainer.chess.Move
 import com.chesstrainer.utils.Settings
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.*
@@ -34,6 +38,7 @@ class EngineManager(
     private var isEngineReady = false
     private var engineName = "Unknown Engine"
     private var lc0WeightsFile: File? = null
+    private val uciOptions = mutableMapOf<String, UCIParser.UCIOption>()
 
     private val installer = EngineInstaller(context)
 
@@ -41,6 +46,9 @@ class EngineManager(
     val responses: Flow<UCIParser.UCIResponse> = _responses.asSharedFlow()
 
     private var outputJob: Job? = null
+    private var activeSearchJob: Job? = null
+
+    fun getEngineName(): String = engineName
 
     /**
      * Check if a process has terminated (compatible with API 24+)
@@ -69,39 +77,76 @@ class EngineManager(
                 return Result.success(Unit)
             }
 
-            // Ensure engine binary (and weights, if needed) are installed
-            android.util.Log.d("EngineManager", "Ensuring engine is installed")
-            val engineAssets = installer.ensureInstalled(settings.engineType, onStatusUpdate)
-            engineAssets.fold(
-                onSuccess = { assets ->
-                    android.util.Log.d("EngineManager", "Engine assets: ${assets.engineBinary.absolutePath}")
-                    lc0WeightsFile = assets.weightsFile
+            uciOptions.clear()
 
-                    val processBuilder = java.lang.ProcessBuilder(assets.engineBinary.absolutePath)
-                        .directory(assets.engineBinary.parentFile)
-                        .redirectErrorStream(true)
-
-                    android.util.Log.d("EngineManager", "Starting process")
-                    process = processBuilder.start().also { proc: java.lang.Process ->
-                        android.util.Log.d("EngineManager", "Process started successfully")
-                        writer = BufferedWriter(OutputStreamWriter(proc.outputStream))
-                        reader = BufferedReader(InputStreamReader(proc.inputStream))
-
-                        // Start output monitoring
-                        startOutputMonitoring()
-
-                        // Initialize UCI protocol
-                        initializeEngine()
-                        waitForReadyOk()
-                    }
-
-                    Result.success(Unit)
-                },
-                onFailure = { error ->
-                    android.util.Log.e("EngineManager", "Failed to install engine", error)
-                    Result.failure(error)
+            // Resolve engine binary path
+            // For Stockfish and Leela, we now use bundled native libraries to comply with Android 10+ W^X restrictions.
+            val nativeLibDir = context.applicationInfo.nativeLibraryDir
+            val engineBinary = when (settings.engineType) {
+                com.chesstrainer.utils.EngineType.STOCKFISH -> File(nativeLibDir, "libstockfish.so")
+                com.chesstrainer.utils.EngineType.LEELA_CHESS_ZERO -> File(nativeLibDir, "liblc0.so")
+                com.chesstrainer.utils.EngineType.GGUF -> {
+                    // GGUF still experimental/stub
+                    File("/dev/null") 
                 }
-            )
+            }
+            
+            android.util.Log.d("EngineManager", "Resolved engine binary: ${engineBinary.absolutePath}")
+
+            // For LC0, we still need to ensure weights are downloaded
+            if (settings.engineType == com.chesstrainer.utils.EngineType.LEELA_CHESS_ZERO) {
+                android.util.Log.d("EngineManager", "Ensuring LC0 weights are installed")
+                // We use installer ONLY for weights now
+                val assets = installer.ensureInstalled(settings.engineType, onStatusUpdate)
+                assets.onSuccess { 
+                    lc0WeightsFile = it.weightsFile
+                }.onFailure {
+                     return Result.failure(it)
+                }
+            }
+
+            // Validate binary
+            if (!engineBinary.exists()) {
+                val msg = "Engine binary not found at ${engineBinary.absolutePath}. Please reinstall app."
+                android.util.Log.e("EngineManager", msg)
+                return Result.failure(Exception(msg))
+            }
+
+            if (settings.engineType == com.chesstrainer.utils.EngineType.GGUF) {
+                 val msg = "GGUF Engine implementation is incomplete (no runner binary). Please use Stockfish or Leela."
+                 android.util.Log.e("EngineManager", msg)
+                 return Result.failure(Exception(msg))
+            }
+
+            val cmdArgs = mutableListOf(engineBinary.absolutePath)
+            
+            // Pass weights directly as CLI argument for LC0
+            if (settings.engineType == com.chesstrainer.utils.EngineType.LEELA_CHESS_ZERO) {
+                lc0WeightsFile?.absolutePath?.let { weightsPath ->
+                   cmdArgs.add("--weights=$weightsPath")
+                }
+            }
+
+            val processBuilder = java.lang.ProcessBuilder(cmdArgs)
+                .directory(context.filesDir) // Run in filesDir so it can write logs/temp files if needed
+                .redirectErrorStream(true)
+
+            android.util.Log.d("EngineManager", "Starting process: ${engineBinary.absolutePath}")
+            process = processBuilder.start().also { proc: java.lang.Process ->
+                android.util.Log.d("EngineManager", "Process started successfully")
+                writer = BufferedWriter(OutputStreamWriter(proc.outputStream))
+                reader = BufferedReader(InputStreamReader(proc.inputStream))
+
+                // Start output monitoring
+                startOutputMonitoring()
+
+                // Initialize UCI protocol
+                initializeEngine()
+                waitForReadyOk()
+            }
+
+            Result.success(Unit)
+
         } catch (e: Exception) {
             android.util.Log.e("EngineManager", "Failed to start engine", e)
             Result.failure(Exception("Failed to start engine: ${e.message}", e))
@@ -119,8 +164,12 @@ class EngineManager(
                         val line = withTimeoutOrNull(100) {
                             reader.readLine()
                         }
-
-                        line?.let { processLine(it) }
+                        
+                        // Log EVERYTHING from engine to debug startup issues
+                        if (line != null) {
+                            android.util.Log.d("EngineIO", "RAW: $line") 
+                            processLine(line)
+                        }
                     }
                 }
             } catch (e: Exception) {
@@ -149,6 +198,17 @@ class EngineManager(
                     // Engine is ready for commands
                     isEngineReady = true
                 }
+                is UCIParser.UCIResponse.OptionResponse -> {
+                    val optionName = response.option.name.trim()
+                    if (optionName.isNotBlank()) {
+                        uciOptions[optionName.lowercase()] = response.option
+                        if (optionName.equals("Backend", ignoreCase = true) &&
+                            response.option.options.isNotEmpty()
+                        ) {
+                            settings.lc0BackendOptions = response.option.options.toSet()
+                        }
+                    }
+                }
                 is UCIParser.UCIResponse.ErrorResponse -> {
                     // Log error
                 }
@@ -168,8 +228,8 @@ class EngineManager(
         try {
             sendCommand(UCIParser.uciCommand())
 
-            // Wait for uciok response
-            withTimeout(5000) {
+            // Wait for uciok response - INCREASED TIMEOUT to 15s for slow devices/LC0 init
+            withTimeout(15000) {
                 responses.collect { response ->
                     if (response is UCIParser.UCIResponse.UciOkResponse) {
                         throw InitializationCompleteException()
@@ -257,6 +317,7 @@ class EngineManager(
         searchParams: SearchParams = SearchParams()
     ): Result<Unit> {
         if (!isReady()) return Result.failure(Exception("Engine not ready"))
+        cancelActiveSearch()
 
         // Set position first
         setPosition(gameState).getOrElse {
@@ -276,33 +337,46 @@ class EngineManager(
         }
 
         // Monitor for responses
-        scope.launch {
+        activeSearchJob = scope.launch {
             try {
-                withTimeout(searchParams.timeoutMs) {
-                    responses.collect { response ->
-                        when (response) {
-                            is UCIParser.UCIResponse.InfoResponse -> {
+                val bestMoveResponse = withTimeout(searchParams.timeoutMs) {
+                    searchResponses()
+                        .onEach { response ->
+                            if (response is UCIParser.UCIResponse.InfoResponse) {
                                 onInfo(response.info)
                             }
-                            is UCIParser.UCIResponse.BestMoveResponse -> {
-                                onBestMove(response.move)
-                                throw SearchCompleteException()
-                            }
-                            else -> {
-                                // Continue monitoring
-                            }
                         }
-                    }
-                }
+                        .first { response -> response is UCIParser.UCIResponse.BestMoveResponse }
+                } as UCIParser.UCIResponse.BestMoveResponse
+                onBestMove(bestMoveResponse.move)
             } catch (e: TimeoutCancellationException) {
                 // Search timeout - stop the search
                 stopSearch()
-            } catch (e: SearchCompleteException) {
-                // Search completed normally
+            } catch (e: CancellationException) {
+                // Search cancelled
             }
+        }.also { job ->
+            job.invokeOnCompletion { activeSearchJob = null }
         }
 
         return Result.success(Unit)
+    }
+
+    private fun searchResponses(): Flow<UCIParser.UCIResponse> = channelFlow {
+        val job = scope.launch {
+            responses.collect { response ->
+                send(response)
+            }
+        }
+        awaitClose { job.cancel() }
+    }
+
+    suspend fun cancelActiveSearch() {
+        activeSearchJob?.cancelAndJoin()
+        activeSearchJob = null
+        if (isReady()) {
+            stopSearch()
+        }
     }
 
     /**
@@ -334,24 +408,42 @@ class EngineManager(
             com.chesstrainer.utils.EngineType.LEELA_CHESS_ZERO -> {
                 // Leela-specific options
                 settings.leelaNodes.takeIf { it > 0 }?.let { nodes ->
-                    results.add(setOption("MaxNodes", nodes))
+                    if (supportsOption("MaxNodes")) {
+                        results.add(setOption("MaxNodes", nodes))
+                    }
                 }
                 val availableThreads = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
                 val lc0Threads = settings.lc0Threads.coerceIn(1, availableThreads)
-                results.add(setOption("Threads", lc0Threads))
+                if (supportsOption("Threads")) {
+                    results.add(setOption("Threads", lc0Threads))
+                }
                 settings.lc0Backend.trim().takeIf { it.isNotEmpty() }?.let { backend ->
-                    results.add(setOption("Backend", backend))
+                    if (supportsOption("Backend", backend)) {
+                        results.add(setOption("Backend", backend))
+                    }
                 }
                 lc0WeightsFile?.let { weights ->
-                    results.add(setOption("WeightsFile", weights.absolutePath))
+                    if (supportsOption("WeightsFile")) {
+                        results.add(setOption("WeightsFile", weights.absolutePath))
+                    }
                 } ?: return Result.failure(Exception("LC0 weights file missing."))
             }
             com.chesstrainer.utils.EngineType.STOCKFISH -> {
                 // Stockfish-specific options
                 settings.stockfishDepth.takeIf { it > 0 }?.let { depth ->
-                    results.add(setOption("Skill Level", depth))
+                    if (supportsOption("Skill Level")) {
+                        results.add(setOption("Skill Level", depth))
+                    }
                 }
-                results.add(setOption("Threads", Runtime.getRuntime().availableProcessors()))
+                if (supportsOption("Threads")) {
+                    results.add(setOption("Threads", Runtime.getRuntime().availableProcessors()))
+                }
+            }
+            com.chesstrainer.utils.EngineType.GGUF -> {
+                // GGUF specific configuration
+                settings.stockfishDepth.takeIf { it > 0 }?.let { _ ->
+                    // Apply GGUF settings if applicable
+                }
             }
         }
 
@@ -364,10 +456,15 @@ class EngineManager(
         }
     }
 
-    /**
-     * Get engine information
-     */
-    fun getEngineName(): String = engineName
+
+    private fun supportsOption(name: String, value: Any? = null): Boolean {
+        val option = uciOptions[name.lowercase()] ?: return false
+        if (value != null && option.type == UCIParser.OptionType.COMBO && option.options.isNotEmpty()) {
+            val valueString = value.toString()
+            return option.options.any { it.equals(valueString, ignoreCase = true) }
+        }
+        return true
+    }
 
     /**
      * Clean up resources
@@ -376,6 +473,7 @@ class EngineManager(
         scope.launch {
             mutex.withLock {
                 try {
+                    cancelActiveSearch()
                     // Send quit command
                     if (isReady()) {
                         sendCommand(UCIParser.quitCommand())
@@ -433,5 +531,4 @@ class EngineManager(
     // Exception classes for control flow
     private class InitializationCompleteException : Exception()
     private class ReadyCompleteException : Exception()
-    private class SearchCompleteException : Exception()
 }

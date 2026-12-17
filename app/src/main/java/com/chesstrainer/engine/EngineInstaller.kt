@@ -45,6 +45,20 @@ class EngineInstaller(private val context: Context) {
     private val baseDir = File(context.filesDir, "engines")
 
     fun getStatus(engineType: EngineType): EngineStatus {
+        if (engineType == EngineType.GGUF) {
+            val settings = com.chesstrainer.utils.Settings(context)
+            val path = settings.ggufModelPath
+            val exists = path?.let { File(it).exists() } == true
+            return EngineStatus(
+                engineType,
+                engineAvailable = true, // Assumed available or not needed
+                weightsAvailable = exists,
+                enginePath = null,
+                weightsPath = path,
+                statusMessage = if (exists) "Model Ready" else "Model Path Missing",
+                unsupportedAbiMessage = null
+            )
+        }
         val abi = findSupportedAbi(engineType)
         val unsupportedMessage = unsupportedAbiMessage(engineType)
         val engineFile = abi?.let { resolveEngineBinary(engineType, it) }
@@ -62,6 +76,7 @@ class EngineInstaller(private val context: Context) {
             engineType == EngineType.LEELA_CHESS_ZERO && !weightsAvailable -> "Network weights missing"
             else -> "Not installed"
         }
+        android.util.Log.d("EngineInstaller", "Status for $engineType: $statusMessage (Engine: $engineAvailable, Weights: $weightsAvailable, ABI: $abi)")
         return EngineStatus(
             engineType = engineType,
             engineAvailable = engineAvailable,
@@ -78,25 +93,27 @@ class EngineInstaller(private val context: Context) {
         onStatusUpdate: (String) -> Unit = {}
     ): Result<InstalledAssets> = withContext(Dispatchers.IO) {
         try {
-            baseDir.mkdirs()
-            val abi = findSupportedAbi(engineType)
-                ?: return@withContext Result.failure(
-                    Exception(unsupportedAbiMessage(engineType) ?: "No supported ABI download available.")
-                )
-            val engineSpec = engineBinarySpec(engineType, abi)
-                ?: return@withContext Result.failure(Exception("No download spec configured for $engineType/$abi."))
-            val engineBinary = resolveEngineBinary(engineType, abi)
-
-            if (!engineBinary.exists() || !engineBinary.canExecute() || !isExecutableBinary(engineBinary)) {
-                onStatusUpdate("Downloading ${engineSpec.label}...")
-                downloadAndVerify(engineSpec, engineBinary, onStatusUpdate)
-                if (!engineBinary.setExecutable(true)) {
-                    return@withContext Result.failure(Exception("Failed to mark engine binary executable."))
-                }
-                if (!isExecutableBinary(engineBinary)) {
-                    return@withContext Result.failure(Exception("Downloaded engine binary is not executable."))
+            if (engineType == EngineType.GGUF) {
+                val settings = com.chesstrainer.utils.Settings(context)
+                val path = settings.ggufModelPath
+                return@withContext if (!path.isNullOrBlank() && File(path).exists()) {
+                    // For GGUF, we currently rely on the model path as the primary asset.
+                    // The "binary" is a placeholder until we have a bundled executor or user setting.
+                    Result.success(InstalledAssets(File("/dev/null"), File(path)))
+                } else {
+                    Result.failure(Exception("GGUF Model path not set or invalid."))
                 }
             }
+
+            baseDir.mkdirs()
+            // Base dir still needed for weights
+            baseDir.mkdirs()
+
+            // Bundled engines don't need installation or permission fixes.
+            // We just return a placeholder for the binary file object since EngineManager handles path resolution.
+            // But we DO need to handle weights for Leela.
+            
+            val placeholderBinary = File("/dev/null") 
 
             val weightsFile = if (engineType == EngineType.LEELA_CHESS_ZERO) {
                 val weightsSpec = lc0WeightsSpec()
@@ -111,9 +128,47 @@ class EngineInstaller(private val context: Context) {
                 null
             }
 
-            Result.success(InstalledAssets(engineBinary, weightsFile))
+            Result.success(InstalledAssets(placeholderBinary, weightsFile))
         } catch (e: Exception) {
             Result.failure(Exception("Engine install failed: ${e.message}", e))
+        }
+    }
+
+    private fun ensureExecutable(file: File) {
+        try {
+            android.util.Log.d("EngineInstaller", "Attempting to make executable: ${file.absolutePath}")
+            
+            // 1. Java API - Try to set executable for owner only (more restrictive, often preferred by Android)
+            val javaResult = file.setExecutable(true, true)
+            android.util.Log.d("EngineInstaller", "Java setExecutable(true, true) returned: $javaResult")
+
+            // 2. Shell chmod 500 - Read/Execute ONLY (r-x------)
+            // Android W^X security often prevents executing writable files.
+            // We must remove write permission to allow execution.
+            val process = ProcessBuilder("/system/bin/chmod", "500", file.absolutePath)
+                .redirectErrorStream(true)
+                .start()
+            
+            val output = process.inputStream.bufferedReader().readText()
+            val exitCode = process.waitFor()
+            
+            if (exitCode == 0) {
+                android.util.Log.d("EngineInstaller", "chmod 500 success (W^X compliance)")
+            } else {
+                android.util.Log.e("EngineInstaller", "chmod 500 failed (exit $exitCode): $output")
+                // Fallback to 755 only if 500 fails
+                val fallback = ProcessBuilder("/system/bin/chmod", "755", file.absolutePath)
+                    .redirectErrorStream(true)
+                    .start()
+                fallback.waitFor()
+            }
+            
+            // 3. Verification
+            if (!file.canExecute()) {
+                 android.util.Log.w("EngineInstaller", "File still reports !canExecute() after attempts.")
+            }
+        } catch (e: Exception) {
+            android.util.Log.e("EngineInstaller", "Failed to set executable permissions", e)
         }
     }
 
@@ -126,6 +181,7 @@ class EngineInstaller(private val context: Context) {
         return when (engineType) {
             EngineType.STOCKFISH -> stockfishDownloadSpecs().keys
             EngineType.LEELA_CHESS_ZERO -> lc0DownloadSpecs().keys
+            EngineType.GGUF -> emptySet()
         }.toSet()
     }
 
@@ -156,6 +212,7 @@ class EngineInstaller(private val context: Context) {
         return when (engineType) {
             EngineType.STOCKFISH -> "stockfish"
             EngineType.LEELA_CHESS_ZERO -> "lc0"
+            EngineType.GGUF -> "gguf-engine"
         }
     }
 
@@ -163,6 +220,7 @@ class EngineInstaller(private val context: Context) {
         return when (engineType) {
             EngineType.STOCKFISH -> stockfishDownloadSpecs()[abi]
             EngineType.LEELA_CHESS_ZERO -> lc0DownloadSpecs()[abi]
+            EngineType.GGUF -> null
         }
     }
 
@@ -366,10 +424,14 @@ class EngineInstaller(private val context: Context) {
                 if (!isElf) {
                     return false
                 }
+
                 val type = (header[16].toInt() and 0xff) or ((header[17].toInt() and 0xff) shl 8)
-                type == 2 || type == 3
+                val isExe = type == 2 || type == 3
+                if (!isExe) android.util.Log.e("EngineInstaller", "Binary ${file.name} is not executable (ELF type $type)")
+                isExe
             }
         } catch (e: Exception) {
+            android.util.Log.e("EngineInstaller", "Failed to check executable status for ${file.name}", e)
             false
         }
     }

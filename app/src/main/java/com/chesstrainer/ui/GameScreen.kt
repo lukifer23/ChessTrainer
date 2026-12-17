@@ -14,6 +14,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
+import com.chesstrainer.ui.components.ModernButton
+import com.chesstrainer.ui.components.ModernCard
+import com.chesstrainer.ui.components.ModernDialog
+import com.chesstrainer.ui.theme.AccentBlue
+import com.chesstrainer.ui.theme.AccentTeal
+import com.chesstrainer.ui.theme.AccentViola
 import com.chesstrainer.chess.*
 import com.chesstrainer.data.GameEntity
 import com.chesstrainer.data.GameRepository
@@ -22,6 +28,7 @@ import com.chesstrainer.data.PlayerOutcome
 import com.chesstrainer.data.PlayerRatingEntity
 import com.chesstrainer.engine.LeelaEngine
 import com.chesstrainer.engine.StockfishEngine
+import com.chesstrainer.engine.GGUFEngine
 import com.chesstrainer.export.PgnExporter
 import com.chesstrainer.utils.EngineType
 import com.chesstrainer.utils.EloCalculator
@@ -89,6 +96,7 @@ fun GameScreen(
     val repository = remember { GameRepository(context.applicationContext) }
     val stockfishEngine = remember { StockfishEngine(context, settings) }
     val leelaEngine = remember { LeelaEngine(context, settings) }
+    val ggufEngine = remember { GGUFEngine(context, settings) }
 
     var gameState by remember { mutableStateOf(GameState()) }
     var gameMode by remember { mutableStateOf(GameMode.HUMAN_VS_ENGINE) }
@@ -96,7 +104,6 @@ fun GameScreen(
     var availableMoves by remember { mutableStateOf<List<Move>>(emptyList()) }
     var lastMove by remember { mutableStateOf<Move?>(null) }
     var draggedPiece by remember { mutableStateOf<Square?>(null) }
-    var dragOffset by remember { mutableStateOf(Offset.Zero) }
     var showGameOverDialog by remember { mutableStateOf(false) }
     var gameOverMessage by remember { mutableStateOf("") }
     var showBoard by remember { mutableStateOf(false) }
@@ -115,6 +122,7 @@ fun GameScreen(
         onDispose {
             stockfishEngine.cleanup()
             leelaEngine.cleanup()
+            ggufEngine.cleanup()
         }
     }
 
@@ -130,7 +138,6 @@ fun GameScreen(
                 selectedSquare = null
                 availableMoves = emptyList()
                 draggedPiece = null
-                dragOffset = Offset.Zero
                 android.util.Log.d("GameScreen", "Game state updated. Current player was ${oldGameState.currentPlayer}, now ${newGameState.currentPlayer}")
             } else {
                 android.util.Log.e("GameScreen", "Move is invalid: $move")
@@ -138,7 +145,6 @@ fun GameScreen(
         } catch (e: Exception) {
             android.util.Log.e("GameScreen", "Error making move", e)
             draggedPiece = null
-            dragOffset = Offset.Zero
         }
     }
 
@@ -159,7 +165,6 @@ fun GameScreen(
         selectedSquare = null
         availableMoves = emptyList()
         draggedPiece = null
-        dragOffset = Offset.Zero
     }
 
     fun startGameWithMode(mode: GameMode) {
@@ -180,36 +185,70 @@ fun GameScreen(
     }
 
     fun exportPgn() {
-        val (whiteName, blackName) = when (gameMode) {
-            GameMode.HUMAN_VS_ENGINE -> "Human" to currentEngine.name.lowercase().replace("_", " ").capitalize()
-            GameMode.ENGINE_VS_ENGINE -> currentEngine.name.lowercase().replace("_", " ").capitalize() to
-                currentEngine.name.lowercase().replace("_", " ").capitalize()
-            GameMode.FREE_PLAY -> "White" to "Black"
+        coroutineScope.launch {
+            val (whiteName, blackName) = when (gameMode) {
+                GameMode.HUMAN_VS_ENGINE -> "Human" to currentEngine.name.lowercase().replace("_", " ").capitalize()
+                GameMode.ENGINE_VS_ENGINE -> currentEngine.name.lowercase().replace("_", " ").capitalize() to
+                    currentEngine.name.lowercase().replace("_", " ").capitalize()
+                GameMode.FREE_PLAY -> "White" to "Black"
+            }
+            val eventName = when (gameMode) {
+                GameMode.HUMAN_VS_ENGINE -> "Human vs Engine"
+                GameMode.ENGINE_VS_ENGINE -> "Engine vs Engine"
+                GameMode.FREE_PLAY -> "Free Play"
+            }
+            val opponentRating = when (gameMode) {
+                GameMode.FREE_PLAY -> null
+                GameMode.HUMAN_VS_ENGINE,
+                GameMode.ENGINE_VS_ENGINE -> when (currentEngine) {
+                    EngineType.STOCKFISH -> ratingFromTable(settings.stockfishDepth, stockfishDepthRatingTable)
+                    EngineType.LEELA_CHESS_ZERO -> ratingFromTable(settings.leelaNodes, leelaNodesRatingTable)
+                    EngineType.GGUF -> 1500 // Placeholder ELO for GGUF models
+                }
+            }
+            val playerRating = repository.getLatestRating()?.ratingAfter ?: 1200
+            val (whiteElo, blackElo) = when (gameMode) {
+                GameMode.HUMAN_VS_ENGINE -> playerRating to opponentRating
+                GameMode.ENGINE_VS_ENGINE -> opponentRating to opponentRating
+                GameMode.FREE_PLAY -> null to null
+            }
+            val engineName = when (currentEngine) {
+                EngineType.STOCKFISH -> stockfishEngine.getEngineName()
+                EngineType.LEELA_CHESS_ZERO -> leelaEngine.getEngineName()
+                EngineType.GGUF -> ggufEngine.getEngineName()
+            } ?: currentEngine.name
+            val engineVersion = if (gameMode == GameMode.FREE_PLAY) null else engineName
+            val (whiteEngine, blackEngine) = when (gameMode) {
+                GameMode.HUMAN_VS_ENGINE -> null to engineName
+                GameMode.ENGINE_VS_ENGINE -> engineName to engineName
+                GameMode.FREE_PLAY -> null to null
+            }
+            val pgnText = PgnExporter.export(
+                gameState = gameState,
+                whiteName = whiteName,
+                blackName = blackName,
+                event = "Chess Trainer - $eventName",
+                site = "Android",
+                timeControl = "No clock",
+                whiteElo = whiteElo,
+                blackElo = blackElo,
+                whiteEngine = whiteEngine,
+                blackEngine = blackEngine,
+                engineVersion = engineVersion
+            )
+            val fileName = "chess_trainer_${timestampFormatter.format(Date())}.pgn"
+            val file = File(context.cacheDir, fileName)
+            file.writeText(pgnText)
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "application/x-chess-pgn"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_SUBJECT, "Chess Trainer PGN")
+                putExtra(Intent.EXTRA_TEXT, "PGN export from Chess Trainer.")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(shareIntent, "Share PGN"))
         }
-        val eventName = when (gameMode) {
-            GameMode.HUMAN_VS_ENGINE -> "Human vs Engine"
-            GameMode.ENGINE_VS_ENGINE -> "Engine vs Engine"
-            GameMode.FREE_PLAY -> "Free Play"
-        }
-        val pgnText = PgnExporter.export(
-            gameState = gameState,
-            whiteName = whiteName,
-            blackName = blackName,
-            event = "Chess Trainer - $eventName",
-            site = "Android"
-        )
-        val fileName = "chess_trainer_${timestampFormatter.format(Date())}.pgn"
-        val file = File(context.cacheDir, fileName)
-        file.writeText(pgnText)
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-        val shareIntent = Intent(Intent.ACTION_SEND).apply {
-            type = "application/x-chess-pgn"
-            putExtra(Intent.EXTRA_STREAM, uri)
-            putExtra(Intent.EXTRA_SUBJECT, "Chess Trainer PGN")
-            putExtra(Intent.EXTRA_TEXT, "PGN export from Chess Trainer.")
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        context.startActivity(Intent.createChooser(shareIntent, "Share PGN"))
     }
 
     // Update available moves when selected square changes
@@ -231,8 +270,8 @@ fun GameScreen(
             gameOverMessage = when (gameState.gameResult) {
                 GameResult.WHITE_WINS -> "White wins!"
                 GameResult.BLACK_WINS -> "Black wins!"
-                GameResult.DRAW -> "Draw!"
-                else -> "Game over"
+                GameResult.DRAW -> context.getString(com.chesstrainer.R.string.draw)
+                else -> context.getString(com.chesstrainer.R.string.game_over)
             }
             showGameOverDialog = true
             if (!hasRecordedGame) {
@@ -255,6 +294,7 @@ fun GameScreen(
                     GameMode.ENGINE_VS_ENGINE -> when (currentEngine) {
                         EngineType.STOCKFISH -> ratingFromTable(settings.stockfishDepth, stockfishDepthRatingTable)
                         EngineType.LEELA_CHESS_ZERO -> ratingFromTable(settings.leelaNodes, leelaNodesRatingTable)
+                        EngineType.GGUF -> 1500
                     }
                 }
                 val timeControl = "No clock"
@@ -265,6 +305,7 @@ fun GameScreen(
                         EngineType.STOCKFISH -> "Depth ${settings.stockfishDepth}"
                         EngineType.LEELA_CHESS_ZERO ->
                             "Nodes ${settings.leelaNodes} • Threads ${settings.lc0Threads} • ${settings.lc0Backend.uppercase()}"
+                        EngineType.GGUF -> "Model: ${File(settings.ggufModelPath ?: "").name}"
                     }
                 }
                 val analysisDepth = when (gameMode) {
@@ -273,10 +314,22 @@ fun GameScreen(
                     GameMode.ENGINE_VS_ENGINE -> when (currentEngine) {
                         EngineType.STOCKFISH -> "Depth ${settings.stockfishDepth}"
                         EngineType.LEELA_CHESS_ZERO -> "Nodes ${settings.leelaNodes}"
+                        EngineType.GGUF -> "Time 5s"
                     }
                 }
                 val timestamp = System.currentTimeMillis()
                 val latestRating = repository.getLatestRating()?.ratingAfter ?: 1200
+                val engineName = when (currentEngine) {
+                    EngineType.STOCKFISH -> stockfishEngine.getEngineName()
+                    EngineType.LEELA_CHESS_ZERO -> leelaEngine.getEngineName()
+                    EngineType.GGUF -> ggufEngine.getEngineName()
+                } ?: currentEngine.name
+                val engineVersion = if (gameMode == GameMode.FREE_PLAY) "N/A" else engineName
+                val (whiteElo, blackElo) = when (gameMode) {
+                    GameMode.HUMAN_VS_ENGINE -> latestRating to opponentRating
+                    GameMode.ENGINE_VS_ENGINE -> opponentRating to opponentRating
+                    GameMode.FREE_PLAY -> null to null
+                }
                 val updatedRating = EloCalculator.updateRating(
                     playerRating = latestRating,
                     opponentRating = opponentRating,
@@ -291,7 +344,11 @@ fun GameScreen(
                         mode = gameMode.name,
                         engineType = engineLabel,
                         engineConfig = engineConfig,
+                        engineVersion = engineVersion,
                         timeControl = timeControl,
+                        analysisDepth = analysisDepth,
+                        whiteElo = whiteElo,
+                        blackElo = blackElo,
                         result = gameState.gameResult.name,
                         moves = moveList.joinToString(" "),
                         moveCount = gameState.moveHistory.size
@@ -299,7 +356,11 @@ fun GameScreen(
                     result = GameResultEntity(
                         outcome = outcome.name,
                         score = score,
-                        analysisDepth = analysisDepth
+                        analysisDepth = analysisDepth,
+                        timeControl = timeControl,
+                        whiteElo = whiteElo,
+                        blackElo = blackElo,
+                        engineVersion = engineVersion
                     ),
                     rating = PlayerRatingEntity(
                         ratingBefore = latestRating,
@@ -312,11 +373,12 @@ fun GameScreen(
         }
     }
 
-    // Initialize engines when game starts
-    LaunchedEffect(gameStarted, gameMode, currentEngine, engineInitAttempt) {
-        if (!gameStarted || !requiresEngine(gameMode)) {
+    // Initialize engines when needed
+    LaunchedEffect(gameMode, currentEngine, engineInitAttempt) {
+        if (!requiresEngine(gameMode)) {
             engineStartupInProgress = false
             engineStartupStatus = null
+            engineReady = false
             return@LaunchedEffect
         }
         if (engineReady || engineStartupInProgress) {
@@ -328,14 +390,21 @@ fun GameScreen(
         engineStartupStatus = "Preparing engine..."
         engineReady = false
 
-        val engine = when (currentEngine) {
-            EngineType.STOCKFISH -> stockfishEngine
-            EngineType.LEELA_CHESS_ZERO -> leelaEngine
-        }
-
-        val result = engine.initialize { status ->
-            coroutineScope.launch(Dispatchers.Main) {
-                engineStartupStatus = status
+        val result = when (currentEngine) {
+            EngineType.STOCKFISH -> stockfishEngine.initialize { status: String ->
+                coroutineScope.launch(Dispatchers.Main) {
+                    engineStartupStatus = status
+                }
+            }
+            EngineType.LEELA_CHESS_ZERO -> leelaEngine.initialize { status: String ->
+                coroutineScope.launch(Dispatchers.Main) {
+                    engineStartupStatus = status
+                }
+            }
+            EngineType.GGUF -> ggufEngine.initialize { status: String ->
+                coroutineScope.launch(Dispatchers.Main) {
+                    engineStartupStatus = status
+                }
             }
         }
         engineStartupInProgress = false
@@ -355,6 +424,7 @@ fun GameScreen(
             val engine = when (currentEngine) {
                 EngineType.STOCKFISH -> stockfishEngine
                 EngineType.LEELA_CHESS_ZERO -> leelaEngine
+                EngineType.GGUF -> ggufEngine
             }
 
             // Add a small delay to prevent rapid successive calls and allow UI to update
@@ -376,6 +446,7 @@ fun GameScreen(
                 },
                 onError = { error ->
                     coroutineScope.launch(Dispatchers.Main) {
+                        android.util.Log.e("GameScreen", "Engine error: ${error.message}")
                         engineStartupError = error.message ?: "Engine failed while thinking."
                         engineReady = false
                     }
@@ -408,14 +479,12 @@ fun GameScreen(
             } else {
                 // Invalid drop - reset drag state
                 draggedPiece = null
-                dragOffset = Offset.Zero
                 selectedSquare = null
                 availableMoves = emptyList()
             }
         } else {
             // Dropped outside board - reset drag state
             draggedPiece = null
-            dragOffset = Offset.Zero
             selectedSquare = null
             availableMoves = emptyList()
         }
@@ -459,73 +528,69 @@ fun GameScreen(
 
     if (!gameStarted) {
         // Game setup screen
+        // Game setup screen
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(16.dp),
+                .padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
             Text(
                 text = "🎯 Chess Game Setup",
-                style = MaterialTheme.typography.h4
+                style = MaterialTheme.typography.h4,
+                color = MaterialTheme.colors.onBackground
+            )
+
+            Spacer(modifier = Modifier.height(48.dp))
+
+            Text(
+                text = "Choose your game mode:",
+                style = MaterialTheme.typography.h6,
+                color = MaterialTheme.colors.onBackground.copy(alpha = 0.8f)
             )
 
             Spacer(modifier = Modifier.height(32.dp))
 
-            Text("Choose your game mode:", style = MaterialTheme.typography.h6)
-
-            Spacer(modifier = Modifier.height(24.dp))
-
-            Button(
-                onClick = {
-                    handleEngineRequiredStart(GameMode.HUMAN_VS_ENGINE)
-                },
-                modifier = Modifier.fillMaxWidth(0.8f)
-            ) {
-                Text("🎮 Human vs ${settings.engineType.name.lowercase().replace("_", " ").capitalize()}")
-            }
+            // Human vs Engine
+            ModernButton(
+                text = "🎮 Human vs ${settings.engineType.name.lowercase().replace("_", " ").capitalize()}",
+                onClick = { handleEngineRequiredStart(GameMode.HUMAN_VS_ENGINE) },
+                modifier = Modifier.fillMaxWidth(),
+                backgroundColor = AccentBlue
+            )
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            OutlinedButton(
-                onClick = {
-                    handleEngineRequiredStart(GameMode.ENGINE_VS_ENGINE)
-                },
-                modifier = Modifier.fillMaxWidth(0.8f)
-            ) {
-                Text("🤖 ${settings.engineType.name.lowercase().replace("_", " ").capitalize()} vs ${settings.engineType.name.lowercase().replace("_", " ").capitalize()}")
-            }
+            // Engine vs Engine
+            ModernButton(
+                text = "🤖 Engine vs Engine",
+                onClick = { handleEngineRequiredStart(GameMode.ENGINE_VS_ENGINE) },
+                modifier = Modifier.fillMaxWidth(),
+                backgroundColor = AccentViola
+            )
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            OutlinedButton(
-                onClick = {
-                    startGameWithMode(GameMode.FREE_PLAY)
-                },
-                modifier = Modifier.fillMaxWidth(0.8f)
-            ) {
-                Text("👥 Free Play (Two Players)")
-            }
+            // Free Play
+            ModernButton(
+                text = "👥 Free Play (Two Players)",
+                onClick = { startGameWithMode(GameMode.FREE_PLAY) },
+                modifier = Modifier.fillMaxWidth(),
+                backgroundColor = AccentTeal
+            )
 
-            Spacer(modifier = Modifier.height(48.dp))
+            Spacer(modifier = Modifier.height(64.dp))
 
+            // Bottom Navigation
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceEvenly
             ) {
-                OutlinedButton(onClick = onNavigateToSettings) {
-                    Text("Settings")
-                }
-                OutlinedButton(onClick = onNavigateToAnalysis) {
-                    Text("Analysis")
-                }
-                OutlinedButton(onClick = onNavigateToLessons) {
-                    Text("Learn")
-                }
-                OutlinedButton(onClick = onNavigateToScorecard) {
-                    Text("Scorecard")
-                }
+                TextButton(onClick = onNavigateToSettings) { Text("Settings") }
+                TextButton(onClick = onNavigateToAnalysis) { Text("Analysis") }
+                TextButton(onClick = onNavigateToLessons) { Text("Learn") }
+                TextButton(onClick = onNavigateToScorecard) { Text("Scorecard") }
             }
         }
     } else if (showBoard) {
@@ -541,16 +606,15 @@ fun GameScreen(
                     .background(MaterialTheme.colors.background)
             ) {
                 // Top status bar
-                Card(
+                ModernCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 8.dp, vertical = 4.dp),
-                    elevation = 4.dp
+                    backgroundColor = MaterialTheme.colors.surface
                 ) {
                     Row(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(12.dp),
+                            .fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -558,17 +622,19 @@ fun GameScreen(
                         Column {
                             Text(
                                 text = when (gameMode) {
-                                    GameMode.HUMAN_VS_ENGINE -> "Human vs ${currentEngine.name.lowercase().replace(\"_\", \" \").capitalize()}"
-                                    GameMode.ENGINE_VS_ENGINE -> "${currentEngine.name.lowercase().replace(\"_\", \" \").capitalize()} vs ${currentEngine.name.lowercase().replace(\"_\", \" \").capitalize()}"
-                                    GameMode.FREE_PLAY -> "Free Play"
+                                    GameMode.HUMAN_VS_ENGINE -> "Human vs ${currentEngine.name.lowercase().replace("_", " ").capitalize()}"
+                                    GameMode.ENGINE_VS_ENGINE -> "${currentEngine.name.lowercase().replace("_", " ").capitalize()} vs ${currentEngine.name.lowercase().replace("_", " ").capitalize()}"
+                                    GameMode.FREE_PLAY -> "Detailed Free Play"
                                 },
                                 style = MaterialTheme.typography.subtitle1,
-                                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colors.onSurface
                             )
                             Text(
                                 text = when (currentEngine) {
                                     EngineType.LEELA_CHESS_ZERO -> "Neural Network • ${settings.leelaNodes} nodes/move"
                                     EngineType.STOCKFISH -> "Traditional Engine • Depth ${settings.stockfishDepth}"
+                                    EngineType.GGUF -> "GGUF Model • ${File(settings.ggufModelPath ?: "").name}"
                                 },
                                 style = MaterialTheme.typography.caption,
                                 color = MaterialTheme.colors.onSurface.copy(alpha = 0.7f)
@@ -577,37 +643,30 @@ fun GameScreen(
 
                         // Action buttons
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            IconButton(
-                                onClick = { undoMove() },
-                                modifier = Modifier.size(36.dp),
-                                enabled = gameState.moveHistory.isNotEmpty() && !gameState.isGameOver()
-                            ) {
-                                Text("↶", fontSize = 18.sp)
+                            IconButton(onClick = { undoMove() }, enabled = gameState.moveHistory.isNotEmpty() && !gameState.isGameOver()) {
+                                Text("↶", fontSize = 20.sp)
                             }
-                            IconButton(onClick = { exportPgn() }, modifier = Modifier.size(36.dp)) {
-                                Text("📄", fontSize = 18.sp)
+                            IconButton(onClick = { exportPgn() }) {
+                                Text("📄", fontSize = 20.sp)
                             }
-                            IconButton(onClick = onNavigateToSettings, modifier = Modifier.size(36.dp)) {
-                                Text("⚙", fontSize = 18.sp)
+                            IconButton(onClick = onNavigateToSettings) {
+                                Text("⚙", fontSize = 20.sp)
                             }
-                            IconButton(onClick = onNavigateToAnalysis, modifier = Modifier.size(36.dp)) {
-                                Text("📊", fontSize = 18.sp)
-                            }
-                            IconButton(onClick = onNavigateToLessons, modifier = Modifier.size(36.dp)) {
-                                Text("📚", fontSize = 18.sp)
-                            }
-                            IconButton(onClick = onNavigateToScorecard, modifier = Modifier.size(36.dp)) {
-                                Text("🏆", fontSize = 18.sp)
+                            IconButton(onClick = onNavigateToAnalysis) {
+                                Text("📊", fontSize = 20.sp)
                             }
                         }
                     }
                 }
 
-                // Chess board
+
+
+                // Chess board container with proper centering
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .padding(horizontal = 16.dp),
+                        .fillMaxWidth()
+                        .padding(16.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     ChessBoard(
@@ -616,48 +675,48 @@ fun GameScreen(
                         availableMoves = availableMoves,
                         lastMove = lastMove,
                         draggedPiece = draggedPiece,
-                        dragOffset = dragOffset,
                         boardOrientation = settings.boardOrientation,
                         pieceTheme = settings.pieceTheme,
                         onSquareClick = ::onSquareClick,
                         onDragStart = ::onDragStart,
-                        onDragEnd = ::onDragEnd
+                        onDragEnd = ::onDragEnd,
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
 
                 // Game status and controls
-                Card(
+                ModernCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 8.dp, vertical = 4.dp),
-                    elevation = 4.dp
+                    backgroundColor = MaterialTheme.colors.surface
                 ) {
                     Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp)
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        // Current player indicator and status
+                            // Current player indicator and status
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column {
+                                val statusText = when {
+                                    gameState.isGameOver() -> gameOverMessage
+                                    gameState.currentPlayer == Color.WHITE -> androidx.compose.ui.res.stringResource(com.chesstrainer.R.string.white_to_move)
+                                    else -> androidx.compose.ui.res.stringResource(com.chesstrainer.R.string.black_to_move)
+                                }
                                 Text(
-                                    text = when {
-                                        gameState.isGameOver() -> gameOverMessage
-                                        gameState.currentPlayer == Color.WHITE -> "⚪ White to move"
-                                        else -> "⚫ Black to move"
-                                    },
+                                    text = statusText,
                                     style = MaterialTheme.typography.h6,
-                                    fontWeight = FontWeight.Bold
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (gameState.isGameOver()) AccentViola else MaterialTheme.colors.onSurface
                                 )
 
                                 if (try { MoveValidator.isKingInCheck(gameState.board, gameState.currentPlayer) } catch (e: Exception) { false }) {
                                     Text(
-                                        text = "🔴 Check!",
-                                        color = androidx.compose.ui.graphics.Color.Red,
+                                        text = androidx.compose.ui.res.stringResource(com.chesstrainer.R.string.check),
+                                        color = MaterialTheme.colors.error,
                                         style = MaterialTheme.typography.body2,
                                         fontWeight = FontWeight.Bold
                                     )
@@ -678,21 +737,21 @@ fun GameScreen(
                             }
                         }
 
-                        Spacer(modifier = Modifier.height(12.dp))
+                        Spacer(modifier = Modifier.height(16.dp))
 
                         // Game control buttons
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(16.dp)
                         ) {
-                            Button(
+                            ModernButton(
+                                text = "🔄 New Game",
                                 onClick = {
                                     gameState = GameState()
                                     selectedSquare = null
                                     availableMoves = emptyList()
                                     lastMove = null
                                     draggedPiece = null
-                                    dragOffset = Offset.Zero
                                     hasRecordedGame = false
                                     if (requiresEngine(gameMode) && !engineReady) {
                                         engineStartupError = null
@@ -700,10 +759,9 @@ fun GameScreen(
                                         engineInitAttempt += 1
                                     }
                                 },
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Text("🔄 New Game")
-                            }
+                                modifier = Modifier.weight(1f),
+                                backgroundColor = AccentBlue
+                            )
 
                             OutlinedButton(
                                 onClick = {
@@ -714,7 +772,7 @@ fun GameScreen(
                                     engineStartupError = null
                                     engineStartupStatus = null
                                 },
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.weight(1f).height(56.dp)
                             ) {
                                 Text("⬅️ Back")
                             }
@@ -760,12 +818,20 @@ fun GameScreen(
                                     style = MaterialTheme.typography.body2
                                 )
                                 Spacer(modifier = Modifier.height(12.dp))
-                                OutlinedButton(onClick = {
-                                    engineStartupError = null
-                                    engineStartupStatus = null
-                                    engineInitAttempt += 1
-                                }) {
-                                    Text("Retry")
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                     OutlinedButton(onClick = {
+                                         engineStartupError = null
+                                         engineStartupStatus = null
+                                         engineInitAttempt += 1
+                                     }) {
+                                         Text("Retry")
+                                     }
+                                     Button(onClick = {
+                                         // Fallback to Free Play
+                                         startGameWithMode(GameMode.FREE_PLAY)
+                                     }) {
+                                         Text("Use Free Play")
+                                     }
                                 }
                             }
                         }
@@ -793,7 +859,6 @@ fun GameScreen(
                         availableMoves = emptyList()
                         lastMove = null
                         draggedPiece = null
-                        dragOffset = Offset.Zero
                         hasRecordedGame = false
                         if (requiresEngine(gameMode) && !engineReady) {
                             engineStartupError = null
