@@ -52,13 +52,8 @@ private fun loadDrawableAsBitmap(
             android.util.Log.e("ChessBoard", "Failed to load drawable for resource $resId")
             return null
         }
-<<<<<<< HEAD
         // Create bitmap at a reasonable size - pieces will be scaled to fit squares
         val size = (baseSizeDp * density).roundToInt().coerceAtLeast(1)
-=======
-        // Create bitmap at a higher resolution for crisp rendering
-        val size = (192 * density).toInt() // 192dp - high res for scaling
->>>>>>> origin/master
         android.util.Log.d("ChessBoard", "Loading bitmap for resource $resId with size ${size}x${size}")
         val bitmap = drawable.toBitmap(size, size)
         bitmap.asImageBitmap()

@@ -20,14 +20,11 @@ import com.chesstrainer.data.LessonExercise
 import com.chesstrainer.data.LessonExerciseProgress
 import com.chesstrainer.data.LessonModule
 import com.chesstrainer.data.LessonRepository
-<<<<<<< HEAD
 import com.chesstrainer.utils.PieceTheme
-=======
 import com.chesstrainer.engine.LeelaEngine
 import com.chesstrainer.engine.StockfishEngine
 import com.chesstrainer.engine.UCIParser
 import com.chesstrainer.utils.EngineType
->>>>>>> origin/master
 import com.chesstrainer.utils.Settings
 import kotlinx.coroutines.launch
 

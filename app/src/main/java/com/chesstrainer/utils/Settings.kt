@@ -51,11 +51,10 @@ class Settings(context: Context) {
         get() = ChessColor.valueOf(preferences.getString("board_orientation", ChessColor.WHITE.name)!!)
         set(value) = preferences.edit().putString("board_orientation", value.name).apply()
 
-<<<<<<< HEAD
     var pieceTheme: PieceTheme
         get() = PieceTheme.valueOf(preferences.getString("piece_theme", PieceTheme.MERIDA.name)!!)
         set(value) = preferences.edit().putString("piece_theme", value.name).apply()
-=======
+
     var customLc0WeightsPath: String?
         get() = preferences.getString("custom_lc0_weights_path", null)
         set(value) = preferences.edit().putString("custom_lc0_weights_path", value).apply()
@@ -63,5 +62,4 @@ class Settings(context: Context) {
     var ggufModelPath: String?
         get() = preferences.getString("gguf_model_path", null)
         set(value) = preferences.edit().putString("gguf_model_path", value).apply()
->>>>>>> origin/master
 }

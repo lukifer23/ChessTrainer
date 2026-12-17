@@ -68,19 +68,11 @@ fun SettingsScreen(onNavigateBack: () -> Unit) {
     LaunchedEffect(
         selectedEngine,
         selectedBoardOrientation,
-<<<<<<< HEAD
         selectedPieceTheme,
         leelaNodes,
         leelaThreads,
         leelaBackend,
-        stockfishDepth
-    ) {
-=======
-        leelaNodes,
-        leelaThreads,
-        leelaBackend,
         ggufModelPath,
-
         customWeightsPath,
         stockfishDepth,
         supportedBackends
@@ -97,7 +89,6 @@ fun SettingsScreen(onNavigateBack: () -> Unit) {
         if (validatedBackend != leelaBackend) {
             leelaBackend = validatedBackend
         }
->>>>>>> origin/master
         settings.engineType = selectedEngine
         settings.boardOrientation = selectedBoardOrientation
         settings.pieceTheme = selectedPieceTheme
